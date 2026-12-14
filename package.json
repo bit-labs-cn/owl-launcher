@@ -1,0 +1,27 @@
+{
+  "name": "owl-launcher",
+  "private": true,
+  "version": "0.1.4",
+  "description": "owl 应用可视化启动器：扫描目录、拖拽工作空间、一键启动后端与前端，并用固定域名为你绑定实际端口",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "node scripts/dev.mjs",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri:dev": "cargo run --manifest-path src-tauri/Cargo.toml",
+    "bundle": "tauri build --bundles nsis"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.88.0",
+    "@tauri-apps/api": "^2.9.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "typescript": "~5.9.0",
+    "vite": "^7.0.0",
+    "vue-tsc": "^3.0.0"
+  }
+}

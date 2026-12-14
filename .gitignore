@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Frontend build
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# Tauri / Rust build & bundle output
+src-tauri/target/
+src-tauri/gen/
+release/
+*.exe
+*.msi
+*.dmg
+*.app
+*.AppImage
+*.deb
+*.rpm
+
+# Runtime / harness logs
+harness4/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

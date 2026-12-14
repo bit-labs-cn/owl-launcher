@@ -1,0 +1,37 @@
+[package]
+name = "owl-launcher"
+version = "0.1.4"
+description = "owl 应用可视化启动器"
+authors = ["bit-labs"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = [
+  "process",
+  "io-util",
+  "time",
+  "net",
+  "macros",
+  "sync",
+  "rt-multi-thread"
+] }
+regex = "1"
+anyhow = "1"
+
+[dev-dependencies]
+# mock_app()：无窗口环境下跑进程管理测试
+tauri = { version = "2", features = ["test"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

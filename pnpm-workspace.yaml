@@ -1,0 +1,6 @@
+packages:
+  - "."
+# pnpm 11 默认不执行依赖的构建脚本，esbuild 需要放行才能安装二进制。
+allowBuilds:
+  "esbuild": true
+verifyDepsBeforeRun: false
