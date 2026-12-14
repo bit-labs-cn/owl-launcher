@@ -551,6 +551,9 @@ onUnmounted(() => {
         <header class="library__head">
           <div class="section-mark"><Blocks :size="17" /></div>
           <h2 id="library-title">资源发现</h2>
+          <button class="btn btn--icon btn--ghost" :disabled="booting || busy" aria-label="刷新项目" title="刷新项目" @click="rescan()">
+            <RefreshCw :size="15" :class="{ 'is-spinning': scanning }" />
+          </button>
         </header>
 
         <div class="library__controls">

@@ -196,6 +196,7 @@ code { overflow-wrap: anywhere; }
 
 .library__head { padding: 22px 17px 14px; }
 .library__head h2, .gateway__head h2 { font-size: 14px; font-weight: 720; }
+.library__head .btn, .gateway__head .btn { margin-left: auto; }
 .section-mark {
   display: grid;
   flex: none;
@@ -473,7 +474,6 @@ kbd { flex: none; padding: 1px 5px; border: 1px solid var(--line); border-radius
 
 .inspector { padding: 22px 17px 16px 0; }
 .gateway { min-width: 0; padding: 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
-.gateway__head .btn { margin-left: auto; }
 .gateway__placeholder { padding: 18px 0 6px; }
 .gateway__health {
   display: flex;
