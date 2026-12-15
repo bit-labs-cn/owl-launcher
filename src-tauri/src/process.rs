@@ -37,6 +37,14 @@ pub fn frontend_key(app_id: &str, front_key: &str) -> String {
     format!("{app_id}::front::{front_key}")
 }
 
+pub fn runtime_key(workspace_id: &str, target_key: &str) -> String {
+    format!("{workspace_id}::{target_key}")
+}
+
+pub fn split_runtime_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once("::")
+}
+
 #[derive(Clone, Debug)]
 pub enum Target {
     Backend { port: Option<u16> },
@@ -51,6 +59,8 @@ pub enum Target {
 #[derive(Clone, Debug)]
 pub struct StartSpec {
     pub key: String,
+    pub workspace_id: String,
+    pub target_key: String,
     pub app_id: String,
     pub kind: String,
     pub label: String,
@@ -77,10 +87,17 @@ struct LogPayload {
 /// 一个应用的全部启动入口：后端在前，各前端按扫描顺序随后。
 ///
 /// 整应用启动和界面上的单入口启动共用这份定义，保证入口 key、端口与域名一致。
-/// `overrides` 是配置里按入口 key 保存的启动覆盖，缺省即为默认启动方式。
-pub fn app_specs(app: &OwlApp, overrides: &HashMap<String, TargetOverrides>) -> Vec<StartSpec> {
+/// `overrides` 是工作区配置里按 `target_key` 保存的启动覆盖，缺省即为默认启动方式。
+pub fn app_specs(
+    workspace_id: &str,
+    app: &OwlApp,
+    overrides: &HashMap<String, TargetOverrides>,
+) -> Vec<StartSpec> {
+    let backend_target = backend_key(&app.id);
     let mut specs = vec![StartSpec {
-        key: backend_key(&app.id),
+        key: runtime_key(workspace_id, &backend_target),
+        workspace_id: workspace_id.to_string(),
+        target_key: backend_target,
         app_id: app.id.clone(),
         kind: "backend".to_string(),
         label: format!("{} · 后端", app.title),
@@ -99,8 +116,11 @@ pub fn app_specs(app: &OwlApp, overrides: &HashMap<String, TargetOverrides>) -> 
             .then(|| app.backend_port)
             .flatten()
             .map(|port| format!("http://127.0.0.1:{port}"));
+        let target_key = frontend_key(&app.id, &front.key);
         specs.push(StartSpec {
-            key: frontend_key(&app.id, &front.key),
+            key: runtime_key(workspace_id, &target_key),
+            workspace_id: workspace_id.to_string(),
+            target_key,
             app_id: app.id.clone(),
             kind: "frontend".to_string(),
             label: format!("{} · {}", app.title, front.role),
@@ -115,7 +135,7 @@ pub fn app_specs(app: &OwlApp, overrides: &HashMap<String, TargetOverrides>) -> 
     }
 
     for spec in &mut specs {
-        if let Some(saved) = overrides.get(&spec.key) {
+        if let Some(saved) = overrides.get(&spec.target_key) {
             spec.overrides = saved.clone();
         }
     }
@@ -127,10 +147,16 @@ pub fn app_specs(app: &OwlApp, overrides: &HashMap<String, TargetOverrides>) -> 
 pub async fn start_app<RT: Runtime>(
     inner: Arc<Inner>,
     handle: AppHandle<RT>,
+    workspace_id: String,
     app: OwlApp,
 ) {
-    let overrides = inner.cfg.lock().unwrap().targets.clone();
-    for spec in app_specs(&app, &overrides) {
+    let overrides = {
+        let cfg = inner.cfg.lock().unwrap();
+        cfg.get_workspace(&workspace_id)
+            .map(|ws| ws.targets.clone())
+            .unwrap_or_default()
+    };
+    for spec in app_specs(&workspace_id, &app, &overrides) {
         start_target(inner.clone(), handle.clone(), spec).await;
     }
 }
@@ -167,6 +193,8 @@ pub async fn start_target<RT: Runtime>(
             crate::state::ManagedProc {
                 status: ProcStatus {
                     key: spec.key.clone(),
+                    workspace_id: spec.workspace_id.clone(),
+                    target_key: spec.target_key.clone(),
                     app_id: spec.app_id.clone(),
                     kind: spec.kind.clone(),
                     label: spec.label.clone(),
@@ -366,6 +394,7 @@ pub fn describe_target(spec: &StartSpec) -> TargetLaunch {
 
     TargetLaunch {
         key: spec.key.clone(),
+        target_key: spec.target_key.clone(),
         command,
         args,
         env: spec.overrides.env.clone(),
@@ -716,17 +745,40 @@ fn spawn_ready_waiter<RT: Runtime>(
     });
 }
 
-/// 停止一个应用下所有由本启动器管理的入口。
+/// 停止指定工作区里一个应用下所有由本启动器管理的入口。
 pub async fn stop_app<RT: Runtime>(
     inner: Arc<Inner>,
     handle: AppHandle<RT>,
+    workspace_id: &str,
     app_id: &str,
 ) {
+    let prefix = format!("{workspace_id}::{app_id}::");
     let keys: Vec<String> = {
         let procs = inner.procs.lock().unwrap();
         procs
             .keys()
-            .filter(|key| key.starts_with(&format!("{app_id}::")))
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
+            .collect()
+    };
+    for key in keys {
+        stop_key(&inner, &handle, &key);
+    }
+    crate::gateway::request_sync(inner.clone(), handle.clone());
+}
+
+/// 停止指定工作区里所有正在运行的入口（不影响其他工作区标签页）。
+pub async fn stop_workspace<RT: Runtime>(
+    inner: Arc<Inner>,
+    handle: AppHandle<RT>,
+    workspace_id: &str,
+) {
+    let prefix = format!("{workspace_id}::");
+    let keys: Vec<String> = {
+        let procs = inner.procs.lock().unwrap();
+        procs
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
             .cloned()
             .collect()
     };
@@ -740,9 +792,14 @@ pub async fn stop_app<RT: Runtime>(
 ///
 /// `stop_key` 同步结束进程树，`start_target` 会重新 reclaim 端口并等待释放，
 /// 因此这里不需要额外等待。
-pub async fn restart_app<RT: Runtime>(inner: Arc<Inner>, handle: AppHandle<RT>, app: OwlApp) {
-    stop_app(inner.clone(), handle.clone(), &app.id).await;
-    start_app(inner, handle, app).await;
+pub async fn restart_app<RT: Runtime>(
+    inner: Arc<Inner>,
+    handle: AppHandle<RT>,
+    workspace_id: String,
+    app: OwlApp,
+) {
+    stop_app(inner.clone(), handle.clone(), &workspace_id, &app.id).await;
+    start_app(inner, handle, workspace_id, app).await;
 }
 
 /// 停一个入口并让网关丢掉对应路由。界面上的单行停止走这里。
@@ -1267,12 +1324,17 @@ mod tests {
     /// 整应用启动与单入口启动共用同一份入口定义，界面上的行 key 必须能在这里找到。
     #[test]
     fn app_specs_cover_backend_and_frontends() {
-        let specs = app_specs(&demo_app(), &HashMap::new());
+        let specs = app_specs("ws-1", &demo_app(), &HashMap::new());
         let keys: Vec<&str> = specs.iter().map(|spec| spec.key.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["demo::backend", "demo::front::admin", "demo::front::site"]
+            vec![
+                "ws-1::demo::backend",
+                "ws-1::demo::front::admin",
+                "ws-1::demo::front::site"
+            ]
         );
+        assert_eq!(specs[1].target_key, "demo::front::admin");
         assert_eq!(specs[1].label, "Demo · 管理端");
 
         // 外部站点的代理目标跟随应用后端端口，单行启动也要带上。
@@ -1314,7 +1376,7 @@ mod tests {
             },
         );
 
-        let specs = app_specs(&demo_app(), &overrides);
+        let specs = app_specs("ws-1", &demo_app(), &overrides);
         assert!(specs[0].overrides.is_default());
         assert_eq!(specs[1].overrides.command.as_deref(), Some("node"));
         assert_eq!(specs[1].overrides.args, vec!["dev-server.cjs", "--port"]);
@@ -1333,7 +1395,7 @@ mod tests {
                 env: Default::default(),
             },
         );
-        let specs = app_specs(&demo_app(), &overrides);
+        let specs = app_specs("ws-1", &demo_app(), &overrides);
         let invocation = resolve_invocation(&specs[0]).expect("覆盖了命令就不该再去找 go");
         assert_eq!(invocation.program, "air");
         assert_eq!(invocation.args, vec!["-c", "air.toml"]);
@@ -1343,7 +1405,7 @@ mod tests {
             ..TargetOverrides::default()
         };
         overrides.insert("demo::backend".to_string(), bare);
-        let specs = app_specs(&demo_app(), &overrides);
+        let specs = app_specs("ws-1", &demo_app(), &overrides);
         let invocation = resolve_invocation(&specs[0]).expect("命令存在即可解析");
         assert_eq!(invocation.program, "go");
         assert!(invocation.args.is_empty());
@@ -1351,7 +1413,8 @@ mod tests {
 
     /// Windows 的 `.cmd` / `.bat` 必须经 `cmd /C`，否则创建进程直接失败。
     #[test]
-    fn wraps_windows_batch_scripts() {        let wrapped = wrap_script("C:\\tools\\run.cmd", vec!["--fast".to_string()]);
+    fn wraps_windows_batch_scripts() {
+        let wrapped = wrap_script("C:\\tools\\run.cmd", vec!["--fast".to_string()]);
         #[cfg(windows)]
         {
             assert_eq!(wrapped.program, "cmd");
@@ -1367,7 +1430,7 @@ mod tests {
     /// 回显的是当前真正会执行的命令：没有覆盖时给出扫描默认值，覆盖后给出用户值。
     #[test]
     fn describes_default_and_custom_launch() {
-        let specs = app_specs(&demo_app(), &HashMap::new());
+        let specs = app_specs("ws-1", &demo_app(), &HashMap::new());
         let launch = describe_target(&specs[0]);
         assert_eq!(launch.command, "go");
         assert_eq!(launch.args, vec!["run", "."]);
@@ -1383,7 +1446,7 @@ mod tests {
                 env: BTreeMap::from([("DEBUG".to_string(), "1".to_string())]),
             },
         );
-        let specs = app_specs(&demo_app(), &overrides);
+        let specs = app_specs("ws-1", &demo_app(), &overrides);
         let launch = describe_target(&specs[0]);
         assert_eq!(launch.command, "node");
         assert_eq!(launch.resolved, "node server.cjs");
@@ -1407,7 +1470,7 @@ mod tests {
                 env: BTreeMap::new(),
             },
         );
-        let specs = app_specs(&demo_app(), &overrides);
+        let specs = app_specs("ws-1", &demo_app(), &overrides);
         assert_eq!(
             describe_target(&specs[1]).resolved,
             "node \"my server.cjs\""
@@ -1421,7 +1484,7 @@ mod tests {
                 ..TargetOverrides::default()
             },
         );
-        let specs = app_specs(&demo_app(), &only_env);
+        let specs = app_specs("ws-1", &demo_app(), &only_env);
         let launch = describe_target(&specs[1]);
         assert_eq!(launch.command, "pnpm");
         assert_eq!(launch.args, vec!["dev"]);
@@ -1434,7 +1497,7 @@ mod tests {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
-    use crate::models::{FrontendTarget, LauncherConfig};
+    use crate::models::{FrontendTarget, LauncherConfig, WorkspaceConfig};
     use crate::state::ManagedProc;
     use std::fs;
 
@@ -1463,14 +1526,22 @@ mod runtime_tests {
             .join(format!("{}-{}", name, std::process::id()));
         fs::remove_dir_all(&root).ok();
         // 有 dev 目录但没有 Caddyfile：路由文件会写，但不会真的去重启本机网关。
-        fs::create_dir_all(root.join("dev")).unwrap();
+        let dev_dir = root.join("dev");
+        fs::create_dir_all(&dev_dir).unwrap();
 
         let inner = Arc::new(Inner::new(
             LauncherConfig {
-                root: Some(root.to_string_lossy().into_owned()),
+                workspaces: vec![WorkspaceConfig {
+                    id: "ws-1".to_string(),
+                    name: "test".to_string(),
+                    root: root.to_string_lossy().into_owned(),
+                    ..WorkspaceConfig::default()
+                }],
+                active_workspace: Some("ws-1".to_string()),
                 ..LauncherConfig::default()
             },
             root.clone(),
+            dev_dir,
         ));
         let app = tauri::test::mock_app();
         Fixture { root, inner, app }
@@ -1478,11 +1549,14 @@ mod runtime_tests {
 
     fn seed(inner: &Arc<Inner>, key: &str, domain: Option<&str>) -> u64 {
         let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let (ws_id, target_key) = split_runtime_key(key).unwrap_or(("ws-1", key));
         inner.procs.lock().unwrap().insert(
             key.to_string(),
             ManagedProc {
                 status: ProcStatus {
                     key: key.to_string(),
+                    workspace_id: ws_id.to_string(),
+                    target_key: target_key.to_string(),
                     app_id: "demo".to_string(),
                     kind: "backend".to_string(),
                     label: "测试".to_string(),
@@ -1544,7 +1618,7 @@ mod runtime_tests {
         let fixture = setup("backend");
         let port = free_port();
         let script = write_server(&fixture.root, "backend-server", port, false);
-        let key = backend_key("demo");
+        let key = runtime_key("ws-1", &backend_key("demo"));
         let generation = seed(&fixture.inner, &key, Some("demo-api.bitlabs.test"));
 
         spawn_process(
@@ -1605,7 +1679,7 @@ mod runtime_tests {
         let fixture = setup("frontend");
         let port = free_port();
         let script = write_server(&fixture.root, "frontend-server", port, true);
-        let key = frontend_key("demo", "admin");
+        let key = runtime_key("ws-1", &frontend_key("demo", "admin"));
         let generation = seed(&fixture.inner, &key, Some("demo.bitlabs.test"));
 
         spawn_process(
@@ -1654,7 +1728,7 @@ mod runtime_tests {
         let opened = wait_until(Duration::from_secs(10), move || port_open(port)).await;
         assert!(opened, "外部进程应先占住端口");
 
-        let key = backend_key("demo");
+        let key = runtime_key("ws-1", &backend_key("demo"));
         seed(&fixture.inner, &key, Some("demo-api.bitlabs.test"));
         {
             let mut procs = fixture.inner.procs.lock().unwrap();
@@ -1689,8 +1763,8 @@ mod runtime_tests {
         let backend_script = write_server(&fixture.root, "backend-server", backend_port, false);
         let admin_script = write_server(&fixture.root, "admin-server", admin_port, false);
 
-        let backend = backend_key("demo");
-        let admin = frontend_key("demo", "admin");
+        let backend = runtime_key("ws-1", &backend_key("demo"));
+        let admin = runtime_key("ws-1", &frontend_key("demo", "admin"));
         let backend_generation = seed(&fixture.inner, &backend, Some("demo-api.bitlabs.test"));
         let admin_generation = seed(&fixture.inner, &admin, Some("demo.bitlabs.test"));
 
@@ -1810,7 +1884,7 @@ mod runtime_tests {
             },
         );
 
-        let specs = app_specs(&app, &overrides);
+        let specs = app_specs("ws-1", &app, &overrides);
         assert_eq!(specs.len(), 1, "没有前端时只有后端一个入口");
         start_target(fixture.inner.clone(), fixture.handle(), specs[0].clone()).await;
 
@@ -1846,7 +1920,7 @@ mod runtime_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn stale_generation_cannot_overwrite_restarted_entry() {
         let fixture = setup("generation");
-        let key = backend_key("demo");
+        let key = runtime_key("ws-1", &backend_key("demo"));
         let old_generation = seed(&fixture.inner, &key, Some("demo-api.bitlabs.test"));
 
         // 模拟重启：同一入口换到新一代并已进入运行中。

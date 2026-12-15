@@ -18,6 +18,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::scan_apps,
+            commands::open_workspace,
+            commands::switch_workspace,
+            commands::close_workspace,
             commands::get_config,
             commands::save_config,
             commands::apps,
@@ -30,6 +33,7 @@ fn main() {
             commands::target_launches,
             commands::start_app,
             commands::start_workspace,
+            commands::stop_workspace,
             commands::stop_app,
             commands::restart_app,
             commands::start_target,
@@ -50,7 +54,7 @@ fn main() {
         .setup(|app| {
             let paths = config::resolve_paths(app.handle());
             let cfg = config::load(&paths.state_dir);
-            let state = AppState::new(cfg, paths.state_dir.clone());
+            let state = AppState::new(cfg, paths.state_dir.clone(), paths.dev_dir.clone());
             app.manage(state.clone());
 
             // 窗口在这里创建，才能给 WebView2 指定一个确实可写的数据目录。
@@ -68,9 +72,12 @@ fn main() {
             .data_directory(paths.webview_dir.clone())
             .build()?;
 
-            // 上次异常退出可能留下指向死端口的路由，启动后清一次；不阻塞窗口显示。
+            // 上次异常退出可能留下指向死端口的路由，启动后清一次并补齐网关配置；不阻塞窗口显示。
             let inner = state.inner.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || gateway::clear_if_stale(&inner));
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                gateway::ensure_initialized(&inner);
+                gateway::clear_if_stale(&inner);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

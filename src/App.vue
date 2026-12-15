@@ -4,7 +4,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { AppWindow, ArrowDownToLine, Blocks, Boxes, CircleAlert, FolderOpen, Globe2, Layers3, Play, Plus, RefreshCw, Search, Settings2, Square, Trash2, X } from "@lucide/vue";
 import { api, onGatewayStatus, onProcLog, onProcStatus, type LogPayload } from "./api";
 import { isLiveState } from "./proc-state";
-import type { GatewayStatus, LauncherConfig, LogLine, OwlApp, ProcStatus, SiteInfo, TargetLaunch, TargetOverrides, TargetRow } from "./types";
+import type { GatewayStatus, LauncherConfig, LogLine, OwlApp, ProcStatus, SiteInfo, TargetLaunch, TargetOverrides, TargetRow, WorkspaceConfig, WorkspaceSnapshot } from "./types";
 import AppSettings from "./components/AppSettings.vue";
 import DiscoveryCard from "./components/DiscoveryCard.vue";
 import GatewayPanel from "./components/GatewayPanel.vue";
@@ -13,14 +13,11 @@ import LogDrawer from "./components/LogDrawer.vue";
 import WorkspaceCard from "./components/WorkspaceCard.vue";
 
 const config = ref<LauncherConfig>({
-  root: null,
-  workspace: [],
-  domains: {},
+  workspaces: [],
+  active_workspace: null,
   expose_api_domain: true,
   stop_on_exit: true,
-  site_links: {},
-  domain_suffix: ".bitlabs.test",
-  targets: {}
+  domain_suffix: ".bitlabs.test"
 });
 
 const apps = ref<OwlApp[]>([]);
@@ -41,7 +38,7 @@ const pendingApps = ref<Record<string, "start" | "stop" | "restart">>({});
 const pendingTargets = ref<Record<string, "start" | "stop" | "restart">>({});
 /** 每个入口当前的启动方式，用于卡片与设置里回显「现在会执行什么」。 */
 const launches = ref<Record<string, TargetLaunch>>({});
-const batchAction = ref<"start" | "stop" | null>(null);
+const batchAction = ref<{ workspaceId: string; action: "start" | "stop" } | null>(null);
 const toast = ref<{ text: string; kind: "ok" | "error" } | null>(null);
 const unlisteners: UnlistenFn[] = [];
 let toastTimer: number | undefined;
@@ -58,11 +55,22 @@ const drag = ref<{ source: "library" | "workspace"; id: string } | null>(null);
 const dropTarget = ref("");
 const trashActive = ref(false);
 
+const activeWorkspace = computed(() =>
+  config.value.workspaces.find(ws => ws.id === config.value.active_workspace) ?? null
+);
+const activeWorkspaceId = computed(() => activeWorkspace.value?.id ?? "");
+const activeOverrides = computed(() => activeWorkspace.value?.targets ?? {});
+const workspaceBatchAction = computed(() =>
+  batchAction.value?.workspaceId === activeWorkspaceId.value ? batchAction.value.action : null
+);
 const appsById = computed(() => new Map(apps.value.map(app => [app.id, app])));
 const workspaceApps = computed(() =>
-  config.value.workspace.map(id => appsById.value.get(id)).filter((app): app is OwlApp => !!app)
+  (activeWorkspace.value?.apps ?? []).map(id => appsById.value.get(id)).filter((app): app is OwlApp => !!app)
 );
-const availableApps = computed(() => apps.value.filter(app => !config.value.workspace.includes(app.id)));
+const availableApps = computed(() => {
+  const selected = activeWorkspace.value?.apps ?? [];
+  return apps.value.filter(app => !selected.includes(app.id));
+});
 const discoveryApps = computed(() => {
   const keyword = search.value.trim().toLowerCase();
   if (!keyword) return availableApps.value;
@@ -75,11 +83,7 @@ const allRows = computed(() => [...workspaceRows.value.values()].flat());
 const onlineCount = computed(() => allRows.value.filter(row => row.state === "running" || row.state === "external").length);
 const startingCount = computed(() => allRows.value.filter(row => row.state === "starting").length);
 const canStartAll = computed(() => workspaceApps.value.some(app => !isLive(workspaceRows.value.get(app.id) ?? [])));
-const canStopAll = computed(() => Object.values(statuses.value).some(status => isLiveState(status.state)));
-const rootName = computed(() => {
-  const parts = config.value.root?.split(/[\\/]/).filter(Boolean);
-  return parts?.[parts.length - 1] ?? "选择目录";
-});
+const canStopAll = computed(() => allRows.value.some(row => isLiveState(row.state)));
 const appEditor = computed(() => appsById.value.get(editingAppId.value));
 const editorIndex = computed(() => workspaceApps.value.findIndex(app => app.id === editingAppId.value));
 const logTabs = computed(() => workspaceApps.value.flatMap(app => (workspaceRows.value.get(app.id) ?? [])
@@ -92,21 +96,49 @@ watch(logTabs, tabs => {
   if (logVisible.value && activeLogKey.value) void openLogs(activeLogKey.value);
 });
 
+function workspaceLiveCount(wsId: string) {
+  return Object.values(statuses.value).filter(status => status.workspace_id === wsId && isLiveState(status.state)).length;
+}
+
+function pendingAppKey(appId: string, wsId = activeWorkspaceId.value) {
+  return wsId + "::" + appId;
+}
+
+function hasWorkspacePending(wsId = activeWorkspaceId.value) {
+  if (!wsId) return false;
+  const prefix = wsId + "::";
+  return Object.keys(pendingApps.value).some(key => key.startsWith(prefix))
+    || Object.keys(pendingTargets.value).some(key => key.startsWith(prefix));
+}
+
 function rowsOf(app: OwlApp, useConfiguredDomain = false): TargetRow[] {
+  const wsId = activeWorkspaceId.value;
   const rows: TargetRow[] = [];
-  if (app.has_backend) rows.push(row("后端", app.id + "::backend", app.backend_domain, app.backend_port, useConfiguredDomain));
+  if (app.has_backend) {
+    const targetKey = app.id + "::backend";
+    rows.push(row("后端", wsId + "::" + targetKey, targetKey, app.backend_domain, app.backend_port, useConfiguredDomain));
+  }
   for (const front of app.fronts) {
     const port = front.external && front.port_hint > 0 ? front.port_hint : null;
-    rows.push(row(front.role, app.id + "::front::" + front.key, front.domain, port, useConfiguredDomain));
+    const targetKey = app.id + "::front::" + front.key;
+    rows.push(row(front.role, wsId + "::" + targetKey, targetKey, front.domain, port, useConfiguredDomain));
   }
   return rows;
 }
 
-function row(role: string, key: string, domain: string, port: number | null, useConfiguredDomain: boolean): TargetRow {
+function row(
+  role: string,
+  key: string,
+  targetKey: string,
+  domain: string,
+  port: number | null,
+  useConfiguredDomain: boolean
+): TargetRow {
   const status = statuses.value[key];
   const active = status && isLiveState(status.state);
   return {
     key,
+    targetKey,
     role,
     domain: active && !useConfiguredDomain ? status.domain ?? domain : domain,
     port: active ? status.port ?? port : port,
@@ -137,17 +169,33 @@ async function loadStatuses() {
 }
 
 /** 启动方式与扫描结果、配置一起刷新：命令被覆盖或重新扫描后，回显都要跟着变。 */
-async function loadLaunches() {
-  const list = await api.targetLaunches();
+async function loadLaunches(workspaceId = activeWorkspaceId.value) {
+  if (!workspaceId) {
+    launches.value = {};
+    return;
+  }
+  const list = await api.targetLaunches(workspaceId);
   launches.value = Object.fromEntries(list.map(item => [item.key, item]));
 }
 
-async function scan(root: string | null) {
+function applySnapshot(snapshot: WorkspaceSnapshot) {
+  config.value = snapshot.config;
+  apps.value = snapshot.apps;
+  sites.value = snapshot.sites;
+  launches.value = Object.fromEntries(snapshot.launches.map(item => [item.key, item]));
+  editingAppId.value = "";
+  editingTargetKey.value = "";
+  search.value = "";
+}
+
+async function scan(root: string | null, workspaceId = activeWorkspaceId.value) {
   scanning.value = true;
   try {
-    apps.value = await api.scanApps(root);
-    const [nextConfig, nextSites] = await Promise.all([api.getConfig(), api.sites(), loadStatuses(), loadLaunches()]);
+    apps.value = await api.scanApps(root, workspaceId || null);
+    const nextConfig = await api.getConfig();
     config.value = nextConfig;
+    const id = nextConfig.active_workspace ?? workspaceId;
+    const [nextSites] = await Promise.all([api.sites(id), loadStatuses(), loadLaunches(id)]);
     sites.value = nextSites;
   } finally {
     scanning.value = false;
@@ -167,10 +215,73 @@ async function runBusy(action: () => Promise<void>) {
 async function rescan(pickDirectory = false) {
   try {
     await runBusy(async () => {
-      const root = pickDirectory ? await api.pickDirectory() : config.value.root;
-      if (pickDirectory && !root) return;
-      await scan(root);
+      if (pickDirectory) {
+        const picked = await api.pickDirectory();
+        if (!picked) return;
+        const snapshot = await api.openWorkspace(picked);
+        applySnapshot(snapshot);
+        await loadStatuses();
+        notify("已打开工作区，发现 " + apps.value.length + " 个应用");
+        return;
+      }
+      if (!activeWorkspace.value) return;
+      await scan(activeWorkspace.value.root, activeWorkspace.value.id);
       notify("已发现 " + apps.value.length + " 个应用");
+    });
+  } catch (error) {
+    notify(reason(error), "error");
+  }
+}
+
+async function openNewWorkspace() {
+  try {
+    await runBusy(async () => {
+      const picked = await api.pickDirectory();
+      if (!picked) return;
+      scanning.value = true;
+      try {
+        const snapshot = await api.openWorkspace(picked);
+        applySnapshot(snapshot);
+        await loadStatuses();
+        notify("已打开工作区「" + (activeWorkspace.value?.name ?? "") + "」，发现 " + apps.value.length + " 个应用");
+      } finally {
+        scanning.value = false;
+      }
+    });
+  } catch (error) {
+    notify(reason(error), "error");
+  }
+}
+
+async function switchWorkspaceTab(workspaceId: string) {
+  if (workspaceId === activeWorkspaceId.value) return;
+  try {
+    await runBusy(async () => {
+      scanning.value = true;
+      try {
+        const snapshot = await api.switchWorkspace(workspaceId);
+        applySnapshot(snapshot);
+        await loadStatuses();
+      } finally {
+        scanning.value = false;
+      }
+    });
+  } catch (error) {
+    notify(reason(error), "error");
+  }
+}
+
+async function closeWorkspaceTab(ws: WorkspaceConfig) {
+  const live = workspaceLiveCount(ws.id);
+  if (live > 0 && !window.confirm(`工作区「${ws.name}」有 ${live} 个服务正在运行，关闭标签页将停止这些服务，确认关闭？`)) {
+    return;
+  }
+  try {
+    await runBusy(async () => {
+      const snapshot = await api.closeWorkspace(ws.id, live > 0);
+      applySnapshot(snapshot);
+      await loadStatuses();
+      notify("已关闭工作区「" + ws.name + "」");
     });
   } catch (error) {
     notify(reason(error), "error");
@@ -184,13 +295,22 @@ async function persist(next: LauncherConfig) {
   });
 }
 
+async function persistWorkspaceApps(nextApps: string[], wsId = activeWorkspaceId.value) {
+  if (!wsId) return;
+  const workspaces = config.value.workspaces.map(ws =>
+    ws.id === wsId ? { ...ws, apps: nextApps } : ws
+  );
+  await persist({ ...config.value, workspaces });
+}
+
 async function addToWorkspace(id: string, before?: string) {
-  if (config.value.workspace.includes(id) || !appsById.value.has(id)) return;
-  const workspace = [...config.value.workspace];
-  const index = before ? workspace.indexOf(before) : -1;
-  workspace.splice(index < 0 ? workspace.length : index, 0, id);
+  const current = activeWorkspace.value;
+  if (!current || current.apps.includes(id) || !appsById.value.has(id)) return;
+  const nextApps = [...current.apps];
+  const index = before ? nextApps.indexOf(before) : -1;
+  nextApps.splice(index < 0 ? nextApps.length : index, 0, id);
   try {
-    await persist({ ...config.value, workspace });
+    await persistWorkspaceApps(nextApps, current.id);
     notify("已加入 " + (appsById.value.get(id)?.title ?? "工作空间"));
   } catch (error) {
     notify(reason(error), "error");
@@ -198,18 +318,21 @@ async function addToWorkspace(id: string, before?: string) {
 }
 
 async function removeFromWorkspace() {
+  const current = activeWorkspace.value;
+  if (!current) return;
   const id = editingAppId.value;
-  await persist({ ...config.value, workspace: config.value.workspace.filter(item => item !== id) });
+  await persistWorkspaceApps(current.apps.filter(item => item !== id), current.id);
   editingAppId.value = "";
   notify("已移出工作空间");
 }
 
 async function moveBefore(id: string, before?: string) {
-  if (id === before || !config.value.workspace.includes(id)) return;
-  const workspace = config.value.workspace.filter(item => item !== id);
-  const index = before ? workspace.indexOf(before) : -1;
-  workspace.splice(index < 0 ? workspace.length : index, 0, id);
-  await persist({ ...config.value, workspace });
+  const current = activeWorkspace.value;
+  if (!current || id === before || !current.apps.includes(id)) return;
+  const nextApps = current.apps.filter(item => item !== id);
+  const index = before ? nextApps.indexOf(before) : -1;
+  nextApps.splice(index < 0 ? nextApps.length : index, 0, id);
+  await persistWorkspaceApps(nextApps, current.id);
 }
 
 async function moveFromSettings(offset: number) {
@@ -220,23 +343,28 @@ async function moveFromSettings(offset: number) {
 }
 
 async function controlApp(id: string, action: "start" | "stop" | "restart") {
-  if (pendingApps.value[id] || batchAction.value || hasPendingTarget(id)) return;
-  pendingApps.value[id] = action;
+  const wsId = activeWorkspaceId.value;
+  if (!wsId) return;
+  const key = pendingAppKey(id, wsId);
+  if (pendingApps.value[key] || batchAction.value?.workspaceId === wsId || hasPendingTarget(id, wsId)) return;
+  pendingApps.value[key] = action;
   try {
-    await (action === "start" ? api.startApp(id) : action === "stop" ? api.stopApp(id) : api.restartApp(id));
+    await (action === "start" ? api.startApp(id, wsId) : action === "stop" ? api.stopApp(id, wsId) : api.restartApp(id, wsId));
   } catch (error) {
     notify(reason(error), "error");
   } finally {
-    delete pendingApps.value[id];
+    delete pendingApps.value[key];
   }
 }
 
-function hasPendingTarget(appId: string) {
-  return Object.keys(pendingTargets.value).some(key => key.startsWith(appId + "::"));
+function hasPendingTarget(appId: string, wsId = activeWorkspaceId.value) {
+  const prefix = wsId + "::" + appId + "::";
+  return Object.keys(pendingTargets.value).some(key => key.startsWith(prefix));
 }
 
 async function controlTarget(appId: string, key: string, action: "start" | "stop" | "restart") {
-  if (busy.value || batchAction.value || pendingTargets.value[key] || pendingApps.value[appId]) return;
+  const wsId = activeWorkspaceId.value;
+  if (!wsId || busy.value || batchAction.value?.workspaceId === wsId || pendingTargets.value[key] || pendingApps.value[pendingAppKey(appId, wsId)]) return;
 
   pendingTargets.value[key] = action;
   try {
@@ -249,14 +377,15 @@ async function controlTarget(appId: string, key: string, action: "start" | "stop
 }
 
 async function controlWorkspace(action: "start" | "stop") {
-  if (batchAction.value || Object.keys(pendingApps.value).length || Object.keys(pendingTargets.value).length) return;
-  batchAction.value = action;
+  const wsId = activeWorkspaceId.value;
+  if (!wsId || batchAction.value || hasWorkspacePending(wsId)) return;
+  batchAction.value = { workspaceId: wsId, action };
   try {
     if (action === "start") {
-      await api.startWorkspace();
+      await api.startWorkspace(wsId);
       notify("已发出启动指令");
     } else {
-      await api.stopAll();
+      await api.stopWorkspace(wsId);
       notify("已发出停止指令");
     }
   } catch (error) {
@@ -278,10 +407,12 @@ const autoLink = "__auto__";
 
 async function changeSiteLink(site: SiteInfo, event: Event) {
   const select = event.target as HTMLSelectElement;
+  const wsId = activeWorkspaceId.value;
+  if (!wsId) return;
   try {
     await runBusy(async () => {
-      apps.value = await api.setSiteLink(site.id, select.value === autoLink ? null : select.value);
-      [config.value, sites.value] = await Promise.all([api.getConfig(), api.sites()]);
+      apps.value = await api.setSiteLink(site.id, select.value === autoLink ? null : select.value, wsId);
+      [config.value, sites.value] = await Promise.all([api.getConfig(), api.sites(wsId)]);
     });
   } catch (error) {
     select.value = site.linked_manually ? site.attached_app ?? "" : autoLink;
@@ -290,24 +421,30 @@ async function changeSiteLink(site: SiteInfo, event: Event) {
 }
 
 async function saveDomain(key: string, value: string) {
+  const wsId = activeWorkspaceId.value;
+  if (!wsId) return;
   await runBusy(async () => {
-    apps.value = await api.setDomain(key, value);
+    apps.value = await api.setDomain(key, value, wsId);
     config.value = await api.getConfig();
     await refreshGatewayAfterSave();
   });
 }
 
 async function savePort(id: string, port: number) {
+  const wsId = activeWorkspaceId.value;
+  if (!wsId) return;
   await runBusy(async () => {
-    apps.value = await api.setBackendPort(id, port);
-    sites.value = await api.sites();
+    apps.value = await api.setBackendPort(id, port, wsId);
+    sites.value = await api.sites(wsId);
   });
 }
 
 /** 保存单个入口的启动配置；三个字段都留空时后端会删掉这条覆盖，回到默认启动方式。 */
 async function saveOverrides(key: string, value: TargetOverrides) {
-  config.value = await api.setTargetOverrides(key, value);
-  await loadLaunches();
+  const wsId = activeWorkspaceId.value;
+  if (!wsId) return;
+  config.value = await api.setTargetOverrides(key, value, wsId);
+  await loadLaunches(wsId);
 }
 
 /** 从卡片某一行直接打开它的启动配置，不用再去找应用设置的入口。 */
@@ -350,10 +487,20 @@ async function updatePreference(key: "expose_api_domain" | "stop_on_exit", event
 async function applySuffix() {
   try {
     await runBusy(async () => {
+      const wsId = activeWorkspaceId.value;
       try {
         await api.setDomainSuffix(suffixDraft.value.trim());
       } finally {
-        [config.value, apps.value, gateway.value, sites.value] = await Promise.all([api.getConfig(), api.apps(), api.gatewayStatus(), api.sites()]);
+        const [nextConfig, nextApps, nextGateway, nextSites] = await Promise.all([
+          api.getConfig(),
+          api.apps(wsId || null),
+          api.gatewayStatus(),
+          api.sites(wsId || null)
+        ]);
+        config.value = nextConfig;
+        apps.value = nextApps;
+        gateway.value = nextGateway;
+        sites.value = nextSites;
         suffixDraft.value = config.value.domain_suffix;
       }
     });
@@ -477,10 +624,11 @@ async function onWorkspaceDrop(event: DragEvent, before?: string) {
 async function onTrashDrop(event: DragEvent) {
   const id = drag.value?.source === "workspace" ? drag.value.id : null;
   resetDrag();
-  if (!id || busy.value) return;
+  const current = activeWorkspace.value;
+  if (!id || !current || busy.value) return;
   event.preventDefault();
   try {
-    await persist({ ...config.value, workspace: config.value.workspace.filter(item => item !== id) });
+    await persistWorkspaceApps(current.apps.filter(item => item !== id), current.id);
     notify("已移出工作空间");
   } catch (error) {
     notify(reason(error), "error");
@@ -508,7 +656,8 @@ onMounted(async () => {
     unlisteners.push(await onProcLog(appendLog));
     unlisteners.push(await onGatewayStatus(status => { gateway.value = status; }));
     config.value = await api.getConfig();
-    if (config.value.root) await scan(config.value.root);
+    if (config.value.active_workspace) await scan(null, config.value.active_workspace);
+    else await loadStatuses();
     gateway.value = await api.gatewayStatus();
   } catch (error) {
     notify(reason(error), "error");
@@ -532,13 +681,63 @@ onUnmounted(() => {
         <div><strong>owl launcher</strong><span>本地开发控制台</span></div>
       </div>
 
-      <div class="root-control">
-        <button class="root-button" :disabled="booting || busy" :title="config.root ?? '选择工作区目录'" aria-label="选择工作区目录" @click="rescan(true)">
-          <FolderOpen :size="17" />
-          <span class="root-button__name truncate">{{ rootName }}</span>
-          <span v-if="config.root" class="root-button__path mono truncate">{{ config.root }}</span>
+      <div class="workspace-tabs" role="tablist" aria-label="已打开的工作区">
+        <div
+          v-for="ws in config.workspaces"
+          :key="ws.id"
+          class="workspace-tab"
+          :class="{ 'is-active': ws.id === activeWorkspaceId }"
+        >
+          <button
+            type="button"
+            role="tab"
+            class="workspace-tab__main"
+            :aria-selected="ws.id === activeWorkspaceId"
+            :disabled="booting || busy"
+            :title="ws.root + (workspaceLiveCount(ws.id) ? `（${workspaceLiveCount(ws.id)} 个服务运行中）` : '')"
+            @click="switchWorkspaceTab(ws.id)"
+          >
+            <FolderOpen :size="15" />
+            <span class="workspace-tab__name truncate">{{ ws.name }}</span>
+            <span
+              v-if="ws.id === activeWorkspaceId && config.workspaces.length <= 2"
+              class="workspace-tab__path mono truncate"
+            >{{ ws.root }}</span>
+            <span v-if="workspaceLiveCount(ws.id)" class="status-dot workspace-tab__dot" aria-hidden="true"></span>
+          </button>
+          <button
+            type="button"
+            class="workspace-tab__close"
+            :disabled="booting || busy"
+            :aria-label="'关闭工作区 ' + ws.name"
+            :title="'关闭 ' + ws.name"
+            @click.stop="closeWorkspaceTab(ws)"
+          >
+            <X :size="13" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="workspace-tab__add"
+          :disabled="booting || busy"
+          title="打开其他目录作为新工作区"
+          aria-label="打开其他目录作为新工作区"
+          @click="openNewWorkspace()"
+        >
+          <Plus :size="15" />
+          <span>{{ config.workspaces.length ? '打开目录' : '选择工作区目录' }}</span>
         </button>
-        <button class="btn btn--icon scan-button" :disabled="booting || busy" title="重新扫描工作区" aria-label="重新扫描工作区" @click="rescan()">
+
+        <button
+          v-if="activeWorkspace"
+          type="button"
+          class="btn btn--icon scan-button"
+          :disabled="booting || busy"
+          title="重新扫描当前工作区"
+          aria-label="重新扫描当前工作区"
+          @click="rescan()"
+        >
           <RefreshCw :size="16" :class="{ 'is-spinning': scanning }" />
         </button>
       </div>
@@ -609,6 +808,9 @@ onUnmounted(() => {
         <header class="workspace-hero">
           <div class="workspace-hero__content">
             <h1 id="workspace-title">工作空间</h1>
+            <p v-if="activeWorkspace" class="workspace-hero__path mono truncate" :title="activeWorkspace.root">
+              {{ activeWorkspace.name }} · {{ activeWorkspace.root }}
+            </p>
             <div class="workspace-hero__metrics">
               <span><AppWindow :size="16" /> <strong>{{ workspaceApps.length }}</strong> 个应用</span>
               <span><span class="status-dot" :class="{ 'status-dot--on': onlineCount }"></span> <strong>{{ onlineCount }}</strong> / {{ allRows.length }} 个服务在线</span>
@@ -625,13 +827,13 @@ onUnmounted(() => {
         <header class="workspace__bar">
           <h2>工作空间应用</h2>
           <div class="workspace__actions">
-            <button class="btn btn--stop" :disabled="!canStopAll || !!batchAction || !!Object.keys(pendingApps).length || !!Object.keys(pendingTargets).length" @click="controlWorkspace('stop')">
-              <span v-if="batchAction === 'stop'" class="spinner"></span><Square v-else :size="14" />
-              {{ batchAction === 'stop' ? '正在停止' : '停止全部' }}
+            <button class="btn btn--stop" :disabled="!canStopAll || !!batchAction || hasWorkspacePending()" @click="controlWorkspace('stop')">
+              <span v-if="workspaceBatchAction === 'stop'" class="spinner"></span><Square v-else :size="14" />
+              {{ workspaceBatchAction === 'stop' ? '正在停止' : '停止全部' }}
             </button>
-            <button class="btn btn--primary" :disabled="!canStartAll || !!batchAction || !!Object.keys(pendingApps).length || !!Object.keys(pendingTargets).length" @click="controlWorkspace('start')">
-              <span v-if="batchAction === 'start'" class="spinner"></span><Play v-else :size="16" />
-              {{ batchAction === 'start' ? '正在启动' : '启动全部' }}
+            <button class="btn btn--primary" :disabled="!canStartAll || !!batchAction || hasWorkspacePending()" @click="controlWorkspace('start')">
+              <span v-if="workspaceBatchAction === 'start'" class="spinner"></span><Play v-else :size="16" />
+              {{ workspaceBatchAction === 'start' ? '正在启动' : '启动全部' }}
             </button>
           </div>
         </header>
@@ -649,10 +851,10 @@ onUnmounted(() => {
               :app="app"
               :rows="workspaceRows.get(app.id) ?? []"
               :live="isLive(workspaceRows.get(app.id) ?? [])"
-              :pending="pendingApps[app.id]"
+              :pending="pendingApps[pendingAppKey(app.id)]"
               :pending-targets="pendingTargets"
               :launches="launches"
-              :disabled="busy || !!batchAction"
+              :disabled="busy || !!workspaceBatchAction"
               :active-log-key="logVisible ? activeLogKey : ''"
               @start="controlApp(app.id, 'start')"
               @stop="controlApp(app.id, 'stop')"
@@ -671,9 +873,9 @@ onUnmounted(() => {
 
         <div v-else class="workspace-empty" :class="{ 'workspace-empty--drop': !!drag }">
           <span class="workspace-empty__icon"><Boxes :size="26" :stroke-width="1.6" /></span>
-          <h3>{{ booting ? '正在加载工作空间' : '工作空间还没有应用' }}</h3>
-          <p v-if="!booting">{{ config.root ? '从左栏添加应用，或将应用拖到这里。' : '选择项目目录后，启动器会扫描可用的 owl 应用。' }}</p>
-          <button v-if="!booting && !config.root" class="btn btn--soft" :disabled="busy" @click="rescan(true)"><FolderOpen :size="16" />选择目录</button>
+          <h3>{{ booting ? '正在加载工作空间' : activeWorkspace ? '工作空间还没有应用' : '还没有打开工作区' }}</h3>
+          <p v-if="!booting">{{ activeWorkspace ? '从左栏添加应用，或将应用拖到这里。' : '点击选择任意代码目录，可同时打开多个工作区标签页。' }}</p>
+          <button v-if="!booting && !activeWorkspace" class="btn btn--soft" :disabled="busy" @click="openNewWorkspace()"><FolderOpen :size="16" />选择目录</button>
         </div>
 
         <div v-if="drag" class="drop-actions">
@@ -707,7 +909,7 @@ onUnmounted(() => {
           <input id="settings-suffix" v-model="suffixDraft" class="input mono" placeholder=".bitlabs.test" spellcheck="false" :disabled="busy" />
           <button class="btn btn--soft" :disabled="busy || !suffixDraft.trim() || suffixDraft.trim() === config.domain_suffix">应用后缀</button>
         </div>
-        <p class="meta">修改后缀会更新 dev/ 下的 Caddyfile、Corefile 与 hosts。使用 CoreDNS 时，需以管理员身份重新运行 <code>dev.cmd install</code>。</p>
+        <p class="meta">修改后缀会更新本机网关配置与 hosts。使用 CoreDNS 时，请在右侧「本机网关」重新安装或应用配置。</p>
       </form>
       <p v-if="settingsFeedback" class="form-feedback form-feedback--error" role="alert">{{ settingsFeedback }}</p>
 
@@ -716,17 +918,17 @@ onUnmounted(() => {
 
     <AppSettings
       v-if="appEditor"
-      :key="appEditor.id"
+      :key="activeWorkspaceId + '::' + appEditor.id"
       :app="appEditor"
       :rows="editorIndex >= 0 ? rowsOf(appEditor, true) : []"
-      :live="isLive(rowsOf(appEditor)) || !!pendingApps[appEditor.id]"
+      :live="isLive(rowsOf(appEditor)) || !!pendingApps[pendingAppKey(appEditor.id)]"
       :in-workspace="editorIndex >= 0"
       :can-move-up="editorIndex > 0"
       :can-move-down="editorIndex >= 0 && editorIndex < workspaceApps.length - 1"
       :suffix="config.domain_suffix"
       :save-domain="saveDomain"
       :save-port="savePort"
-      :overrides="config.targets"
+      :overrides="activeOverrides"
       :launches="launches"
       :focus-key="editingTargetKey"
       :save-overrides="saveOverrides"

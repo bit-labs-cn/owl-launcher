@@ -57,7 +57,7 @@ function rowDisabled(row: TargetRow) {
 }
 
 /** 本卡片里有任意一行在启停时，整应用按钮也要让路。 */
-const targetBusy = computed(() => props.pendingTargets && Object.keys(props.pendingTargets).some(key => key.startsWith(props.app.id + "::")));
+const targetBusy = computed(() => props.rows.some(row => !!props.pendingTargets[row.key]));
 
 function toggleRow(row: TargetRow) {
   if (isLiveState(row.state)) emit("targetStop", row.key);

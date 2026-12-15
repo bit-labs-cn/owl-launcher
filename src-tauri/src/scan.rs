@@ -1,4 +1,4 @@
-﻿use crate::models::{FrontendTarget, LauncherConfig, OwlApp, SiteInfo};
+use crate::models::{FrontendTarget, OwlApp, SiteInfo, WorkspaceConfig};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
@@ -18,12 +18,28 @@ const SITE_CONFIG_FILES: [&str; 6] = [
     "astro.config.mjs",
 ];
 
-/// 扫描根目录下一层的所有 owl 应用。
+fn should_skip_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "owl-launcher" | "node_modules" | "dev" | "target" | "dist" | "build" | "vendor"
+        )
+}
+
+/// 扫描根目录下的 owl 应用（支持根目录本身就是应用，以及 1~2 层子目录）。
 ///
 /// 判定只看两件事：`go.mod` 依赖 `bit-labs.cn/owl`，`main.go` 调 `owl.NewApp`。
 /// 目录里没有这两个文件就不当成 owl 应用，避免把前端包、脚本目录混进来。
 pub fn scan_root(root: &Path, suffix: &str) -> Vec<OwlApp> {
     let mut apps = Vec::new();
+
+    if let Some(root_name) = root.file_name().and_then(|value| value.to_str()) {
+        if let Some(mut app) = scan_app(root, root, root_name, suffix) {
+            app.rel_dir = ".".to_string();
+            apps.push(app);
+            return apps;
+        }
+    }
 
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -42,11 +58,35 @@ pub fn scan_root(root: &Path, suffix: &str) -> Vec<OwlApp> {
             Some(value) => value.to_string(),
             None => continue,
         };
-        if name.starts_with('.') || name == "owl-launcher" || name == "node_modules" {
+        if should_skip_dir(&name) {
             continue;
         }
         if let Some(app) = scan_app(root, &dir, &name, suffix) {
             apps.push(app);
+            continue;
+        }
+        if is_workspace_root(&dir) {
+            continue;
+        }
+        if let Ok(sub_entries) = fs::read_dir(&dir) {
+            let mut sub_dirs: Vec<PathBuf> = sub_entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            sub_dirs.sort();
+            for sub_dir in sub_dirs {
+                let Some(sub_name) = sub_dir.file_name().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                if should_skip_dir(sub_name) {
+                    continue;
+                }
+                let nested_id = format!("{name}/{sub_name}");
+                if let Some(app) = scan_app(root, &sub_dir, &nested_id, suffix) {
+                    apps.push(app);
+                }
+            }
         }
     }
 
@@ -54,19 +94,23 @@ pub fn scan_root(root: &Path, suffix: &str) -> Vec<OwlApp> {
 }
 
 /// 把配置里的域名覆盖应用到扫描结果上。启动、展示、写网关都用应用过覆盖的副本。
-pub fn apply_overrides(apps: &[OwlApp], config: &LauncherConfig) -> Vec<OwlApp> {
+pub fn apply_overrides(
+    apps: &[OwlApp],
+    ws: &WorkspaceConfig,
+    expose_api_domain: bool,
+) -> Vec<OwlApp> {
     let mut result = apps.to_vec();
     for app in &mut result {
-        if !config.expose_api_domain {
+        if !expose_api_domain {
             app.backend_domain = String::new();
         }
         let backend_key = format!("{}::backend", app.id);
-        if let Some(domain) = config.domains.get(&backend_key) {
+        if let Some(domain) = ws.domains.get(&backend_key) {
             app.backend_domain = domain.clone();
         }
         for front in &mut app.fronts {
             let key = format!("{}::front::{}", app.id, front.key);
-            if let Some(domain) = config.domains.get(&key) {
+            if let Some(domain) = ws.domains.get(&key) {
                 front.domain = domain.clone();
             }
         }
@@ -208,6 +252,16 @@ pub fn discover_sites(root: &Path, apps: &[OwlApp]) -> Vec<SiteInfo> {
     let app_dirs: Vec<PathBuf> = apps.iter().map(|app| PathBuf::from(&app.dir)).collect();
     let mut sites: Vec<SiteInfo> = Vec::new();
 
+    if !app_dirs.iter().any(|app| app == root) {
+        if let Some(mut site) = read_site(root, root) {
+            if site.id.is_empty() {
+                site.id = site.name.clone();
+                site.rel_dir = ".".to_string();
+            }
+            sites.push(site);
+        }
+    }
+
     let Ok(entries) = fs::read_dir(root) else {
         return sites;
     };
@@ -263,11 +317,11 @@ pub fn discover_sites(root: &Path, apps: &[OwlApp]) -> Vec<SiteInfo> {
 pub fn resolve_links(
     sites: &[SiteInfo],
     apps: &[OwlApp],
-    config: &LauncherConfig,
+    ws: &WorkspaceConfig,
 ) -> HashMap<String, Option<String>> {
     let mut links = HashMap::new();
     for site in sites {
-        if let Some(raw) = config.site_links.get(&site.id) {
+        if let Some(raw) = ws.site_links.get(&site.id) {
             let chosen = raw.trim();
             let app_id = if chosen.is_empty() {
                 None
@@ -292,8 +346,13 @@ pub fn resolve_links(
 }
 
 /// 把关联到应用的站点挂进 `fronts`，之后启动、停止、网关、日志都按前端入口走。
-pub fn attach_sites(apps: &mut [OwlApp], sites: &[SiteInfo], config: &LauncherConfig) {
-    let links = resolve_links(sites, apps, config);
+pub fn attach_sites(
+    apps: &mut [OwlApp],
+    sites: &[SiteInfo],
+    ws: &WorkspaceConfig,
+    domain_suffix: &str,
+) {
+    let links = resolve_links(sites, apps, ws);
 
     for app in apps.iter_mut() {
         for site in sites {
@@ -312,12 +371,12 @@ pub fn attach_sites(apps: &mut [OwlApp], sites: &[SiteInfo], config: &LauncherCo
             }
 
             let override_key = format!("{}::front::{}", app.id, key);
-            let domain = config
+            let domain = ws
                 .domains
                 .get(&override_key)
                 .cloned()
                 .unwrap_or_else(|| {
-                    format!("{}{}", slugify(&site.name), config.domain_suffix)
+                    format!("{}{}", slugify(&site.name), domain_suffix)
                 });
 
             app.fronts.push(FrontendTarget {
@@ -994,9 +1053,10 @@ VITE_PORT=8851
         assert_eq!(sso.port, Some(3101), "dev 脚本里的端口优先于配置");
         assert_eq!(sso.api_ports, vec![9999], "ssoOrigin 不能当成后端端口");
 
-        let config = LauncherConfig::default();
-        let mut decorated = apply_overrides(&apps, &config);
-        attach_sites(&mut decorated, &sites, &config);
+        let config = WorkspaceConfig::default();
+        let suffix = crate::models::default_suffix();
+        let mut decorated = apply_overrides(&apps, &config, true);
+        attach_sites(&mut decorated, &sites, &config, &suffix);
         let forum_app = &decorated[0];
         let attached: Vec<&FrontendTarget> = forum_app.fronts.iter().filter(|front| front.external).collect();
         assert_eq!(attached.len(), 1, "只有论坛站点按 8001 自动关联");
@@ -1008,14 +1068,14 @@ VITE_PORT=8851
         // 手动把 sso-site 挂到论坛上；再显式“不跟随”后必须消失。
         let mut manual = config.clone();
         manual.site_links.insert("bit-labs-frontend/apps/sso-site".to_string(), "owl-forum".to_string());
-        let mut linked = apply_overrides(&apps, &manual);
-        attach_sites(&mut linked, &sites, &manual);
+        let mut linked = apply_overrides(&apps, &manual, true);
+        attach_sites(&mut linked, &sites, &manual, &suffix);
         assert_eq!(linked[0].fronts.iter().filter(|front| front.external).count(), 2);
 
         let mut detached = config.clone();
         detached.site_links.insert("bit-labs-frontend/apps/forum-site".to_string(), String::new());
-        let mut off = apply_overrides(&apps, &detached);
-        attach_sites(&mut off, &sites, &detached);
+        let mut off = apply_overrides(&apps, &detached, true);
+        attach_sites(&mut off, &sites, &detached, &suffix);
         assert!(off[0].fronts.iter().all(|front| !front.external), "显式不跟随要生效");
 
         fs::remove_dir_all(&root).ok();

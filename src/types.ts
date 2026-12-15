@@ -46,6 +46,8 @@ export interface OwlApp {
 
 export interface ProcStatus {
   key: string;
+  workspace_id: string;
+  target_key: string;
   app_id: string;
   kind: string;
   label: string;
@@ -66,7 +68,10 @@ export interface LogLine {
 
 /** 工作空间卡片里的一行：后端或某个前端。 */
 export interface TargetRow {
+  /** 全局唯一运行时键：{workspace_id}::{target_key}。 */
   key: string;
+  /** 工作区内入口键：{app_id}::backend 或 {app_id}::front::{key}。 */
+  targetKey: string;
   role: string;
   domain: string;
   port: number | null;
@@ -86,6 +91,7 @@ export interface TargetOverrides {
 /** 单个入口当前的启动方式：用于回显「现在怎么启动」和「恢复默认」的目标值。 */
 export interface TargetLaunch {
   key: string;
+  target_key: string;
   command: string;
   args: string[];
   env: Record<string, string>;
@@ -97,18 +103,30 @@ export interface TargetLaunch {
   custom: boolean;
 }
 
-export interface LauncherConfig {
-  root: string | null;
-  workspace: string[];
+export interface WorkspaceConfig {
+  id: string;
+  name: string;
+  root: string;
+  apps: string[];
   domains: Record<string, string>;
+  site_links: Record<string, string>;
+  targets: Record<string, TargetOverrides>;
+}
+
+export interface WorkspaceSnapshot {
+  config: LauncherConfig;
+  apps: OwlApp[];
+  sites: SiteInfo[];
+  launches: TargetLaunch[];
+}
+
+export interface LauncherConfig {
+  workspaces: WorkspaceConfig[];
+  active_workspace: string | null;
   expose_api_domain: boolean;
   stop_on_exit: boolean;
-  /** 用户端站点手动关联：站点相对路径 → 应用目录名；空字符串表示不跟随。 */
-  site_links: Record<string, string>;
   /** 本机调试域名后缀（带前导点），例如 `.bitlabs.test`、`.dev.bit-labs.cn`。 */
   domain_suffix: string;
-  /** 单入口启动覆盖，键与入口 key 一致，例如 `owl-portal::backend`。 */
-  targets: Record<string, TargetOverrides>;
 }
 
 export interface GatewayRoute {

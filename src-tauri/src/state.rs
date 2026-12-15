@@ -1,5 +1,6 @@
 use crate::models::{LauncherConfig, LogLine, OwlApp, ProcStatus, SiteInfo};
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
@@ -12,15 +13,21 @@ pub struct ManagedProc {
     pub generation: u64,
 }
 
+#[derive(Clone, Default)]
+pub struct ScannedWorkspace {
+    pub apps: Vec<OwlApp>,
+    pub sites: Vec<SiteInfo>,
+}
+
 /// 跨命令、跨后台任务共享的运行时状态。
 pub struct Inner {
     pub cfg: Mutex<LauncherConfig>,
-    /// 配置落盘目录；环境不允许写用户目录时会落在工作区里。
-    pub state_dir: std::path::PathBuf,
-    /// 扫描得到的原始结果；展示与启动时再叠加域名覆盖。
-    pub apps: Mutex<Vec<OwlApp>>,
-    /// 应用目录之外发现的用户端站点（Nuxt / Vite），按 API 端口或手动配置关联到应用。
-    pub sites: Mutex<Vec<SiteInfo>>,
+    /// 配置落盘目录；环境不允许写用户目录时会落在启动器运行目录里。
+    pub state_dir: PathBuf,
+    /// 本机网关脚本与动态路由所在目录（内置于 launcher）。
+    pub dev_dir: PathBuf,
+    /// 按工作区 id 缓存的扫描结果；展示与启动时再叠加各工作区的域名覆盖。
+    pub scanned: Mutex<HashMap<String, ScannedWorkspace>>,
     pub procs: Mutex<HashMap<String, ManagedProc>>,
     pub logs: Mutex<HashMap<String, VecDeque<LogLine>>>,
     pub seq: AtomicU64,
@@ -36,12 +43,12 @@ pub struct Inner {
 }
 
 impl Inner {
-    pub fn new(cfg: LauncherConfig, state_dir: std::path::PathBuf) -> Self {
+    pub fn new(cfg: LauncherConfig, state_dir: PathBuf, dev_dir: PathBuf) -> Self {
         Self {
             cfg: Mutex::new(cfg),
             state_dir,
-            apps: Mutex::new(Vec::new()),
-            sites: Mutex::new(Vec::new()),
+            dev_dir,
+            scanned: Mutex::new(HashMap::new()),
             procs: Mutex::new(HashMap::new()),
             logs: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(1),
@@ -61,9 +68,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(cfg: LauncherConfig, state_dir: std::path::PathBuf) -> Self {
+    pub fn new(cfg: LauncherConfig, state_dir: PathBuf, dev_dir: PathBuf) -> Self {
         Self {
-            inner: Arc::new(Inner::new(cfg, state_dir)),
+            inner: Arc::new(Inner::new(cfg, state_dir, dev_dir)),
         }
     }
 }

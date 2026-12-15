@@ -8,34 +8,50 @@ import type {
   ProcStatus,
   SiteInfo,
   TargetLaunch,
-  TargetOverrides
+  TargetOverrides,
+  WorkspaceSnapshot
 } from "./types";
 
 export const api = {
-  scanApps: (root?: string | null) =>
-    invoke<OwlApp[]>("scan_apps", { root: root ?? null }),
+  scanApps: (root?: string | null, workspaceId?: string | null) =>
+    invoke<OwlApp[]>("scan_apps", { workspaceId: workspaceId ?? null, root: root ?? null }),
+  openWorkspace: (root: string) =>
+    invoke<WorkspaceSnapshot>("open_workspace", { root }),
+  switchWorkspace: (workspaceId: string) =>
+    invoke<WorkspaceSnapshot>("switch_workspace", { workspaceId }),
+  closeWorkspace: (workspaceId: string, stopRunning = true) =>
+    invoke<WorkspaceSnapshot>("close_workspace", { workspaceId, stopRunning }),
   getConfig: () => invoke<LauncherConfig>("get_config"),
   saveConfig: (config: LauncherConfig) =>
     invoke<OwlApp[]>("save_config", { config }),
-  apps: () => invoke<OwlApp[]>("apps"),
-  sites: () => invoke<SiteInfo[]>("sites"),
-  setSiteLink: (siteId: string, appId: string | null) =>
-    invoke<OwlApp[]>("set_site_link", { siteId, appId }),
-  setBackendPort: (appId: string, port: number) =>
-    invoke<OwlApp[]>("set_backend_port", { appId, port }),
+  apps: (workspaceId?: string | null) =>
+    invoke<OwlApp[]>("apps", { workspaceId: workspaceId ?? null }),
+  sites: (workspaceId?: string | null) =>
+    invoke<SiteInfo[]>("sites", { workspaceId: workspaceId ?? null }),
+  setSiteLink: (siteId: string, appId: string | null, workspaceId?: string | null) =>
+    invoke<OwlApp[]>("set_site_link", { workspaceId: workspaceId ?? null, siteId, appId }),
+  setBackendPort: (appId: string, port: number, workspaceId?: string | null) =>
+    invoke<OwlApp[]>("set_backend_port", { workspaceId: workspaceId ?? null, appId, port }),
   setDomainSuffix: (suffix: string) =>
     invoke<OwlApp[]>("set_domain_suffix", { suffix }),
-  setDomain: (key: string, domain: string) =>
-    invoke<OwlApp[]>("set_domain", { key, domain }),
+  setDomain: (key: string, domain: string, workspaceId?: string | null) =>
+    invoke<OwlApp[]>("set_domain", { workspaceId: workspaceId ?? null, key, domain }),
   /** 保存单个入口的命令、启动参数与环境变量，下次启动生效。 */
-  setTargetOverrides: (key: string, overrides: TargetOverrides) =>
-    invoke<LauncherConfig>("set_target_overrides", { key, overrides }),
+  setTargetOverrides: (key: string, overrides: TargetOverrides, workspaceId?: string | null) =>
+    invoke<LauncherConfig>("set_target_overrides", { workspaceId: workspaceId ?? null, key, overrides }),
   /** 所有入口当前的启动方式与扫描默认值，用于回显和「恢复默认」。 */
-  targetLaunches: () => invoke<TargetLaunch[]>("target_launches"),
-  startApp: (appId: string) => invoke<void>("start_app", { appId }),
-  startWorkspace: () => invoke<number>("start_workspace"),
-  stopApp: (appId: string) => invoke<void>("stop_app", { appId }),
-  restartApp: (appId: string) => invoke<void>("restart_app", { appId }),
+  targetLaunches: (workspaceId?: string | null) =>
+    invoke<TargetLaunch[]>("target_launches", { workspaceId: workspaceId ?? null }),
+  startApp: (appId: string, workspaceId?: string | null) =>
+    invoke<void>("start_app", { workspaceId: workspaceId ?? null, appId }),
+  startWorkspace: (workspaceId?: string | null) =>
+    invoke<number>("start_workspace", { workspaceId: workspaceId ?? null }),
+  stopWorkspace: (workspaceId?: string | null) =>
+    invoke<void>("stop_workspace", { workspaceId: workspaceId ?? null }),
+  stopApp: (appId: string, workspaceId?: string | null) =>
+    invoke<void>("stop_app", { workspaceId: workspaceId ?? null, appId }),
+  restartApp: (appId: string, workspaceId?: string | null) =>
+    invoke<void>("restart_app", { workspaceId: workspaceId ?? null, appId }),
   /** 单入口（后端或某一个前端）控制，key 来自扫描结果，例如 `owl-portal::backend`。 */
   startTarget: (key: string) => invoke<void>("start_target", { key }),
   stopTarget: (key: string) => invoke<void>("stop_target", { key }),

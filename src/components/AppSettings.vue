@@ -36,7 +36,7 @@ interface Draft {
 }
 
 const port = ref(props.app.backend_port?.toString() ?? "");
-const domains = reactive(Object.fromEntries(props.rows.map(row => [row.key, row.domain])));
+const domains = reactive(Object.fromEntries(props.rows.map(row => [row.targetKey, row.domain])));
 const drafts = reactive<Record<string, Draft>>({});
 const saving = ref("");
 const feedback = ref<{ key: string; text: string; error: boolean } | null>(null);
@@ -49,9 +49,9 @@ function launchOf(key: string) {
  * 表单初始值就是当前会执行的命令：没自定义时填的是扫描出来的默认值，
  * 用户想改就直接改，不改就是默认。
  */
-function draftOf(key: string): Draft {
-  const saved = props.overrides[key];
-  const launch = launchOf(key);
+function draftOf(row: TargetRow): Draft {
+  const saved = props.overrides[row.targetKey];
+  const launch = launchOf(row.key);
   return {
     open: false,
     command: saved?.command ?? launch?.command ?? "",
@@ -65,7 +65,7 @@ function refreshDrafts() {
   for (const row of props.rows) {
     const current = drafts[row.key];
     if (current?.dirty) continue;
-    drafts[row.key] = { ...draftOf(row.key), open: current?.open ?? false };
+    drafts[row.key] = { ...draftOf(row), open: current?.open ?? false };
   }
 }
 
@@ -171,11 +171,11 @@ async function run(key: string, action: () => Promise<void>, success: string) {
   }
 }
 
-function updateDomain(key: string) {
-  const value = (domains[key] ?? "").trim().toLowerCase();
-  void run(key, async () => {
-    await props.saveDomain(key, value);
-    domains[key] = props.rows.find(row => row.key === key)?.domain ?? value;
+function updateDomain(row: TargetRow) {
+  const value = (domains[row.targetKey] ?? "").trim().toLowerCase();
+  void run(row.targetKey, async () => {
+    await props.saveDomain(row.targetKey, value);
+    domains[row.targetKey] = props.rows.find(item => item.targetKey === row.targetKey)?.domain ?? value;
   }, "已保存域名");
 }
 
@@ -191,25 +191,25 @@ function updatePort() {
   }, "已保存端口，下次启动时生效");
 }
 
-function updateOverrides(key: string) {
-  const draft = drafts[key];
+function updateOverrides(row: TargetRow) {
+  const draft = drafts[row.key];
   let env: Record<string, string>;
   try {
     env = parseEnv(draft.env);
   } catch (error) {
-    feedback.value = { key: key + "-config", text: error instanceof Error ? error.message : String(error), error: true };
+    feedback.value = { key: row.key + "-config", text: error instanceof Error ? error.message : String(error), error: true };
     return;
   }
 
   const command = draft.command.trim();
   const args = parseArgs(draft.args);
   if (!command && args.length) {
-    feedback.value = { key: key + "-config", text: "填写启动参数前先指定命令。", error: true };
+    feedback.value = { key: row.key + "-config", text: "填写启动参数前先指定命令。", error: true };
     return;
   }
 
-  void run(key + "-config", async () => {
-    await props.saveOverrides(key, { command: command || null, args, env });
+  void run(row.key + "-config", async () => {
+    await props.saveOverrides(row.targetKey, { command: command || null, args, env });
     draft.dirty = false;
   }, command || args.length || Object.keys(env).length
     ? "已保存启动配置，下次启动时生效"
@@ -217,10 +217,10 @@ function updateOverrides(key: string) {
 }
 
 /** 恢复默认就是扫描出来的启动方式，不是把输入框清空。 */
-function resetOverrides(key: string) {
-  const draft = drafts[key];
-  void run(key + "-config", async () => {
-    await props.saveOverrides(key, { command: null, args: [], env: {} });
+function resetOverrides(row: TargetRow) {
+  const draft = drafts[row.key];
+  void run(row.key + "-config", async () => {
+    await props.saveOverrides(row.targetKey, { command: null, args: [], env: {} });
     draft.dirty = false;
   }, "已恢复扫描默认的启动方式");
 }
@@ -239,13 +239,13 @@ function resetOverrides(key: string) {
     </form>
 
     <section v-for="(row, index) in rows" :key="row.key" class="setting-group">
-      <form class="setting-group" @submit.prevent="updateDomain(row.key)">
+      <form class="setting-group" @submit.prevent="updateDomain(row)">
         <label :for="'app-domain-' + index">{{ row.role }}域名</label>
         <div class="input-action">
-          <input :id="'app-domain-' + index" v-model="domains[row.key]" class="input mono" :placeholder="'留空恢复默认 · ' + suffix" spellcheck="false" :disabled="!!saving" />
+          <input :id="'app-domain-' + index" v-model="domains[row.targetKey]" class="input mono" :placeholder="'留空恢复默认 · ' + suffix" spellcheck="false" :disabled="!!saving" />
           <button class="btn btn--soft" :disabled="!!saving" type="submit">保存域名</button>
         </div>
-        <p v-if="feedback?.key === row.key" class="form-feedback" :class="{ 'form-feedback--error': feedback.error }" role="status">{{ feedback.text }}</p>
+        <p v-if="feedback?.key === row.targetKey" class="form-feedback" :class="{ 'form-feedback--error': feedback.error }" role="status">{{ feedback.text }}</p>
       </form>
 
       <div class="target-config">
@@ -262,7 +262,7 @@ function resetOverrides(key: string) {
           <span class="pill" :class="custom(row.key) ? 'pill--custom' : ''">{{ custom(row.key) ? '自定义' : '默认' }}</span>
         </button>
 
-        <form v-if="drafts[row.key].open" :id="'app-config-' + index" class="target-config__body" @submit.prevent="updateOverrides(row.key)">
+        <form v-if="drafts[row.key].open" :id="'app-config-' + index" class="target-config__body" @submit.prevent="updateOverrides(row)">
           <label :for="'app-command-' + index">命令</label>
           <input
             :id="'app-command-' + index"
@@ -308,7 +308,7 @@ function resetOverrides(key: string) {
               type="button"
               :disabled="!!saving || (!custom(row.key) && !drafts[row.key].dirty)"
               :title="'恢复扫描默认：' + (launchOf(row.key)?.default_command ?? '') + ' ' + formatArgs(launchOf(row.key)?.default_args ?? [])"
-              @click="resetOverrides(row.key)"
+              @click="resetOverrides(row)"
             >
               <RotateCcw :size="15" />恢复默认
             </button>

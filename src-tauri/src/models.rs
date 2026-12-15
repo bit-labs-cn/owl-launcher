@@ -95,8 +95,12 @@ pub struct OwlApp {
 /// 一个可在界面上直接点开的入口：后端或某个前端。
 #[derive(Clone, Debug, Serialize)]
 pub struct ProcStatus {
-    /// `{app_id}::backend` 或 `{app_id}::front::{key}`。
+    /// 全局唯一运行时键：`{workspace_id}::{app_id}::backend` 或 `{workspace_id}::{app_id}::front::{key}`。
     pub key: String,
+    /// 所属工作区 id。
+    pub workspace_id: String,
+    /// 工作区内入口键：`{app_id}::backend` 或 `{app_id}::front::{key}`。
+    pub target_key: String,
     pub app_id: String,
     /// backend / frontend。
     pub kind: String,
@@ -145,8 +149,10 @@ impl TargetOverrides {
 /// 一个入口当前的启动方式：界面回显「现在会怎么启动」以及「恢复默认」的目标值。
 #[derive(Clone, Debug, Serialize)]
 pub struct TargetLaunch {
-    /// `{app_id}::backend` 或 `{app_id}::front::{key}`，与 `ProcStatus.key` 一致。
+    /// 全局唯一运行时键：`{workspace_id}::{app_id}::backend` 等。
     pub key: String,
+    /// 工作区内入口键：`{app_id}::backend` 等，与 `WorkspaceConfig.targets` 一致。
+    pub target_key: String,
     /// 界面可编辑的命令：用户填过就是用户值，没填就是扫描得到的默认命令。
     pub command: String,
     pub args: Vec<String>,
@@ -162,28 +168,71 @@ pub struct TargetLaunch {
     pub custom: bool,
 }
 
-/// 落盘配置：工作空间、根目录、域名覆盖与行为开关。
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LauncherConfig {
-    /// 扫描根目录；为空时按可执行文件所在盘符推断。
-    pub root: Option<String>,
-    /// 工作空间中的应用，元素是目录名。
-    pub workspace: Vec<String>,
+/// 单个代码目录对应的工作区标签页配置。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceConfig {
+    /// 稳定标识（例如 `ws-1`），不包含 `::`，用于区分多个工作区标签页。
+    pub id: String,
+    /// 展示在标签页上的名称，默认取目录名。
+    pub name: String,
+    /// 工作区扫描根目录。
+    pub root: String,
+    /// 工作空间中的应用，元素是应用 id。
+    #[serde(default)]
+    pub apps: Vec<String>,
     /// 域名覆盖，键为 `{app_id}::backend` / `{app_id}::front::{key}`。
+    #[serde(default)]
     pub domains: HashMap<String, String>,
-    /// 是否为后端额外分配 `<base>-api` 域名，方便直接调接口。
-    pub expose_api_domain: bool,
-    /// 关闭窗口时是否停止本启动器拉起的进程并清空动态路由。
-    pub stop_on_exit: bool,
-    /// 用户端站点的手动关联：站点相对路径 → 应用目录名。空字符串表示明确不跟随。
+    /// 用户端站点的手动关联：站点相对路径 → 应用 id。空字符串表示明确不跟随。
     #[serde(default)]
     pub site_links: HashMap<String, String>,
+    /// 单入口启动覆盖，键为 `{app_id}::backend` 等。
+    #[serde(default)]
+    pub targets: HashMap<String, TargetOverrides>,
+}
+
+/// 切换/打开/关闭工作区后返回给前端的完整快照，保证配置与扫描结果同步。
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceSnapshot {
+    pub config: LauncherConfig,
+    pub apps: Vec<OwlApp>,
+    pub sites: Vec<SiteInfo>,
+    pub launches: Vec<TargetLaunch>,
+}
+
+/// 落盘配置：多工作区标签页与全局开关。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LauncherConfig {
+    /// 已打开的工作区标签页列表。
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceConfig>,
+    /// 当前激活的工作区 id。
+    #[serde(default)]
+    pub active_workspace: Option<String>,
+    /// 旧版单工作区字段，仅用于老配置迁移，落盘时不再写出。
+    #[serde(default, skip_serializing)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub workspace: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub domains: HashMap<String, String>,
+    #[serde(default, skip_serializing)]
+    pub site_links: HashMap<String, String>,
+    #[serde(default, skip_serializing)]
+    pub targets: HashMap<String, TargetOverrides>,
+    /// 是否为后端额外分配 `<base>-api` 域名，方便直接调接口。
+    #[serde(default = "default_true")]
+    pub expose_api_domain: bool,
+    /// 关闭窗口时是否停止本启动器拉起的进程并清空动态路由。
+    #[serde(default = "default_true")]
+    pub stop_on_exit: bool,
     /// 本机调试域名后缀（带前导点），例如 `.bitlabs.test`、`.dev.bit-labs.cn`。
     #[serde(default = "default_suffix")]
     pub domain_suffix: String,
-    /// 单入口启动覆盖，键与 `ProcStatus.key` 一致，例如 `owl-portal::backend`。
-    #[serde(default)]
-    pub targets: HashMap<String, TargetOverrides>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 默认后缀：`.test` 是 RFC 2606 保留域，安全但不能登记到 Google 等外部 OAuth 控制台。
@@ -194,15 +243,27 @@ pub fn default_suffix() -> String {
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
+            workspaces: Vec::new(),
+            active_workspace: None,
             root: None,
             workspace: Vec::new(),
             domains: HashMap::new(),
+            site_links: HashMap::new(),
+            targets: HashMap::new(),
             expose_api_domain: true,
             stop_on_exit: true,
-            site_links: HashMap::new(),
             domain_suffix: default_suffix(),
-            targets: HashMap::new(),
         }
+    }
+}
+
+impl LauncherConfig {
+    pub fn get_workspace(&self, id: &str) -> Option<&WorkspaceConfig> {
+        self.workspaces.iter().find(|ws| ws.id == id)
+    }
+
+    pub fn get_workspace_mut(&mut self, id: &str) -> Option<&mut WorkspaceConfig> {
+        self.workspaces.iter_mut().find(|ws| ws.id == id)
     }
 }
 

@@ -90,36 +90,111 @@ code { overflow-wrap: anywhere; }
 
 .brand div > span { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
 
-.root-control {
+.workspace-tabs {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  flex: 1;
   min-width: 0;
-  margin-right: auto;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.workspace-tabs::-webkit-scrollbar { display: none; }
 
-.root-button {
-  display: flex;
+.workspace-tab {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  flex: none;
   min-width: 0;
+  max-width: 340px;
   height: 36px;
-  padding: 0 11px;
+  padding: 0 4px 0 0;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface-muted);
-  text-align: left;
-  transition: background .16s, border-color .16s;
+  transition: background .16s, border-color .16s, box-shadow .16s;
+}
+.workspace-tab:hover { border-color: var(--line-strong); background: #f3effb; }
+.workspace-tab.is-active {
+  border-color: #cfc1ee;
+  background: var(--accent-soft);
+  box-shadow: 0 1px 2px #5e40c614;
 }
 
-.root-button > svg { color: var(--accent-ink); }
-.root-button:hover:not(:disabled) { border-color: var(--line-strong); background: var(--accent-soft); }
-.root-button__name { flex: none; font-weight: 660; max-width: 20em; }
-.root-button__path {
-  padding-left: 10px;
+.workspace-tab__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px 0 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.workspace-tab__main > svg { color: var(--muted); }
+.workspace-tab.is-active .workspace-tab__main > svg { color: var(--accent-ink); }
+.workspace-tab__name {
+  flex: none;
+  max-width: 14em;
+  font-weight: 630;
+  color: var(--secondary);
+}
+.workspace-tab.is-active .workspace-tab__name { color: var(--ink); font-weight: 680; }
+.workspace-tab__path {
+  min-width: 0;
+  max-width: 160px;
+  padding-left: 8px;
   border-left: 1px solid var(--line-strong);
   color: var(--muted);
   font-size: 11px;
+}
+.workspace-tab__dot {
+  background: var(--success);
+  box-shadow: 0 0 0 2px #186d5522;
+}
+
+.workspace-tab__close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transition: background .14s, color .14s;
+}
+.workspace-tab__close:hover:not(:disabled) {
+  background: #e3daf5;
+  color: var(--ink);
+}
+.workspace-tab:not(.is-active) .workspace-tab__close:hover:not(:disabled) {
+  background: var(--line);
+}
+
+.workspace-tab__add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background .16s, border-color .16s, color .16s;
+}
+.workspace-tab__add:hover:not(:disabled) {
+  border-style: solid;
+  border-color: #cfc1ee;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
 .btn {
@@ -345,8 +420,13 @@ kbd { flex: none; padding: 1px 5px; border: 1px solid var(--line); border-radius
   mask-image: linear-gradient(90deg, transparent 45%, #000 100%);
   opacity: .58;
 }
-.workspace-hero__content { position: relative; z-index: 1; }
+.workspace-hero__content { position: relative; z-index: 1; min-width: 0; max-width: 72%; }
 .workspace-hero h1 { font-size: clamp(27px, 3vw, 35px); font-weight: 720; letter-spacing: -.055em; line-height: 1.15; }
+.workspace-hero__path {
+  margin-top: 6px;
+  color: #d6c8f5;
+  font-size: 11.5px;
+}
 .workspace-hero__metrics { display: flex; flex-wrap: wrap; gap: 6px 19px; margin-top: 17px; color: #e6dbfb; font-size: 12px; }
 .workspace-hero__metrics > span { display: inline-flex; align-items: center; gap: 5px; }
 .workspace-hero__metrics strong { color: #fff; }
@@ -670,7 +750,7 @@ kbd { flex: none; padding: 1px 5px; border: 1px solid var(--line); border-radius
   .inspector { grid-column: 2; padding: 0 12px 14px; }
   .workspace, .inspector { overflow: visible; }
   .brand { flex-basis: auto; }
-  .root-button__path { display: none; }
+  .workspace-tab__path { display: none; }
   .topbar { gap: 12px; }
 }
 
