@@ -1,6 +1,7 @@
 {
   "name": "owl-launcher",
   "private": true,
+  "packageManager": "pnpm@11.18.0",
   "version": "0.1.4",
   "description": "owl 应用可视化启动器：扫描目录、拖拽工作空间、一键启动后端与前端，并用固定域名为你绑定实际端口",
   "type": "module",
@@ -10,7 +11,8 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri:dev": "cargo run --manifest-path src-tauri/Cargo.toml",
-    "bundle": "tauri build --bundles nsis"
+    "bundle": "tauri build --bundles nsis -- --locked",
+    "rebuild:windows": "pnpm install --frozen-lockfile && pnpm bundle"
   },
   "dependencies": {
     "@lucide/vue": "^1.88.0",
